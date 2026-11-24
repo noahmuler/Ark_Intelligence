@@ -25,7 +25,7 @@ cron.interval(
 
 cron.interval(
   "sync Exness account history",
-  { minutes: 1 },
+  { minutes: 5 },
   api.exnessActions.syncExnessTrades,
   {}
 );

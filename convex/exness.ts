@@ -128,7 +128,6 @@ export const storeDeals = internalMutation({
           q.eq("userId", userId).eq("ticket", trade.ticket),
         )
         .unique();
-      if (existingTrade) continue;
 
       const position = trade.positionId
         ? await ctx.db
@@ -141,16 +140,23 @@ export const storeDeals = internalMutation({
 
       const tradeFields = { ...trade };
       delete tradeFields.positionId;
-      await ctx.db.insert("mt5_trades", {
-        userId,
+      const authoritativeFields = {
         ...tradeFields,
         openPrice: position?.openPrice ?? trade.openPrice,
         openTime: position?.openTime ?? trade.openTime,
         stopLoss: position?.stopLoss ?? trade.stopLoss,
         takeProfit: position?.takeProfit ?? trade.takeProfit,
         type: position?.type ?? trade.type,
-      });
-      insertedTrades++;
+      };
+      if (existingTrade) {
+        await ctx.db.patch(existingTrade._id, authoritativeFields);
+      } else {
+        await ctx.db.insert("mt5_trades", {
+          userId,
+          ...authoritativeFields,
+        });
+        insertedTrades++;
+      }
 
       if (trade.positionId && position) {
         const remainingLots = Math.max(0, position.lots - trade.lots);

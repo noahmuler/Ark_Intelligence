@@ -9,6 +9,7 @@ import { BookOpen, ArrowRight, TrendingUp, TrendingDown, DollarSign, Target, Che
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart, BarChart, Bar, PieChart as RechartsPieChart, Pie, Cell, RadialBarChart, RadialBar } from "recharts";
 import { motion } from "framer-motion";
 import { calcJournalStats, calcRollingStats, calcPnl, Trade as JournalTrade } from "@/lib/journalCalculations";
+import { getAccountSyncStatus } from "@/lib/brokerSync";
 
 // Animated Counter Component
 function AnimatedCounter({ value, prefix = '', suffix = '', duration = 1500 }: { value: number; prefix?: string; suffix?: string; duration?: number }) {
@@ -81,7 +82,8 @@ export default function Journal() {
   const [symbolFilter, setSymbolFilter] = useState('');
   const [dateRange, setDateRange] = useState<{ start: string; end: string }>({ start: '', end: '' });
   const [calendarDate, setCalendarDate] = useState(new Date());
-  const [selectedPeriod, setSelectedPeriod] = useState<'all' | '30d' | '7d'>('all');
+  const [selectedPeriod, setSelectedPeriod] = useState<'all' | '7d' | '30d' | '90d' | '180d' | '365d'>('30d');
+  const [retryingSync, setRetryingSync] = useState(false);
   const itemsPerPage = 10;
 
   // Fetch data from Convex
@@ -90,13 +92,29 @@ export default function Journal() {
   const metrics = useQuery(api.mt5Queries.getTradingMetrics, { userId: "user-1" });
   const allTrades = useQuery(api.mt5Queries.getAllTrades, { userId: "user-1" });
   const equityCurve = useQuery(api.mt5Queries.getEquityCurve, { userId: "user-1" });
+  const syncStatus = connection
+    ? getAccountSyncStatus({
+        isConnected: connection.isConnected,
+        lastSynced: connection.lastSynced,
+        now: Date.now(),
+      })
+    : "disconnected";
+
+  const handleRetrySync = async () => {
+    setRetryingSync(true);
+    try {
+      const response = await fetch("/api/exness/sync", { method: "POST" });
+      if (!response.ok) throw new Error("Could not retry broker sync");
+    } finally {
+      setRetryingSync(false);
+    }
+  };
 
   const periodFilteredTrades = useMemo(() => {
     if (!allTrades || selectedPeriod === 'all') return allTrades ?? [];
     const now = Date.now();
-    const cutoff = selectedPeriod === '30d'
-      ? now - 30 * 24 * 60 * 60 * 1000
-      : now - 7 * 24 * 60 * 60 * 1000;
+    const days = Number.parseInt(selectedPeriod.replace("d", ""), 10);
+    const cutoff = now - days * 24 * 60 * 60 * 1000;
     return allTrades.filter((trade) => trade.closeTime >= cutoff);
   }, [allTrades, selectedPeriod]);
 
@@ -178,7 +196,7 @@ export default function Journal() {
 
   const trades = paginatedTrades;
 
-  if (!isConnected) {
+  if (!isConnected && (allTrades?.length ?? 0) === 0) {
     return (
       <MainLayout>
         <div className="p-3 sm:p-4 lg:p-6 h-full">
@@ -234,10 +252,30 @@ export default function Journal() {
               </p>
               {connection && (
                 <div className="mt-2 flex items-center gap-2">
-                  <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
+                  <div className={`w-2 h-2 rounded-full ${
+                    syncStatus === "connected"
+                      ? "bg-green-500 animate-pulse"
+                      : syncStatus === "stale"
+                        ? "bg-amber-500"
+                        : "bg-red-500"
+                  }`}></div>
                   <span className="text-purple-400 text-xs">
-                    Connected: {connection.serverName} - {connection.accountLogin}
+                    {syncStatus === "connected"
+                      ? `Connected: ${connection.serverName} - ${connection.accountLogin}`
+                      : syncStatus === "stale"
+                        ? `Stale: ${connection.serverName} - ${connection.accountLogin}. Last sync ${new Date(connection.lastSynced).toLocaleString()}`
+                        : `Disconnected: ${connection.serverName} - ${connection.accountLogin}. History retained`}
                   </span>
+                  {syncStatus !== "connected" && connection.method === "exness-api" && (
+                    <button
+                      type="button"
+                      onClick={handleRetrySync}
+                      disabled={retryingSync}
+                      className="text-xs px-2 py-1 rounded border border-purple-500/50 text-purple-200 hover:bg-purple-800/40 disabled:opacity-50"
+                    >
+                      {retryingSync ? "Retrying..." : "Retry sync"}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -253,17 +291,17 @@ export default function Journal() {
           {/* Rolling Metrics Selector */}
           <div className="mb-6 flex items-center gap-2">
             <span className="text-sm text-purple-400">Time Period:</span>
-            {['all', '30d', '7d'].map((period) => (
+            {['7d', '30d', '90d', '180d', '365d', 'all'].map((period) => (
               <button
                 key={period}
-                onClick={() => setSelectedPeriod(period as 'all' | '30d' | '7d')}
+                onClick={() => setSelectedPeriod(period as 'all' | '7d' | '30d' | '90d' | '180d' | '365d')}
                 className={`px-3 py-1 text-sm rounded border transition-colors ${
                   period === selectedPeriod
                     ? 'bg-purple-600/30 border-purple-500/60 text-white'
                     : 'bg-purple-900/30 border-purple-800/40 text-purple-400 hover:bg-purple-800/40'
                 }`}
               >
-                {period === 'all' ? 'All Time' : period === '30d' ? '30 Days' : '7 Days'}
+                {period === 'all' ? 'All' : period.replace('d', ' Days')}
               </button>
             ))}
           </div>
@@ -917,9 +955,3 @@ export default function Journal() {
     </MainLayout>
   );
 }
-
-
-
-
-
-
