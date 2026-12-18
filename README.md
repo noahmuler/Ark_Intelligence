@@ -145,6 +145,10 @@ NEXT_PUBLIC_CONVEX_SITE_URL=your_convex_site_url
 
 ## API Setup Instructions
 
+### Publishing the Journal Auto-Sync Spec
+
+Run `./scripts/github-publish-spec-wizard.sh` to authenticate GitHub CLI and publish the checked-in feature spec as a `ready-for-agent` issue.
+
 ### Free Local MT5 Investor-Account Sync
 
 The Trading Journal can sync closed MT5 deals without MetaApi or another paid bridge. The MT5 terminal runs locally on the same Mac as the dashboard and keeps the investor password; the dashboard only receives read-only trade history over localhost.
