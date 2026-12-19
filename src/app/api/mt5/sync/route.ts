@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import { ConvexHttpClient } from "convex/browser";
 import { NextResponse } from "next/server";
 import { api } from "../../../../../convex/_generated/api";
@@ -27,55 +26,25 @@ type TerminalTrade = {
   closeReason: string;
 };
 
-function isLoopbackHost(request: Request): boolean {
-  const host = request.headers.get("host");
-  if (!host) return false;
-
-  try {
-    const hostname = new URL(`http://${host}`).hostname;
-    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
-  } catch {
-    return false;
-  }
-}
-
-function isSameOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return request.headers.get("sec-fetch-site") === "same-origin";
-
-  try {
-    return new URL(origin).host === request.headers.get("host");
-  } catch {
-    return false;
-  }
-}
-
-function hasValidToken(request: Request, expectedToken: string): boolean {
-  const providedToken = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-  if (!providedToken) return false;
-
-  const expected = Buffer.from(expectedToken);
-  const provided = Buffer.from(providedToken);
-  return expected.length === provided.length && timingSafeEqual(expected, provided);
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
+function bearerToken(request: Request) {
+  const value = request.headers.get("authorization");
+  const match = value?.match(/^Bearer\s+([^\s]+)$/i);
+  return match?.[1] && match[1].length <= 128 ? match[1] : null;
 }
 
 function parseTrades(value: unknown): TerminalTrade[] | null {
   if (!Array.isArray(value) || value.length > MAX_TRADES_PER_BATCH) return null;
-
   const trades: TerminalTrade[] = [];
   for (const item of value) {
     if (!isRecord(item)) return null;
     if (
+      typeof item.ticket !== "number" ||
       !Number.isSafeInteger(item.ticket) ||
-      (item.ticket as number) <= 0 ||
+      item.ticket <= 0 ||
       typeof item.symbol !== "string" ||
       item.symbol.length > 32 ||
       typeof item.type !== "string" ||
@@ -99,10 +68,17 @@ function parseTrades(value: unknown): TerminalTrade[] | null {
       "stopLoss",
       "takeProfit",
     ] as const;
-    if (numberFields.some((field) => !isFiniteNumber(item[field]))) return null;
+    if (
+      numberFields.some(
+        (field) =>
+          typeof item[field] !== "number" || !Number.isFinite(item[field]),
+      )
+    ) {
+      return null;
+    }
 
     trades.push({
-      ticket: item.ticket as number,
+      ticket: item.ticket,
       symbol: item.symbol,
       type: item.type as TerminalTrade["type"],
       lots: item.lots as number,
@@ -119,47 +95,43 @@ function parseTrades(value: unknown): TerminalTrade[] | null {
       closeReason: item.closeReason,
     });
   }
-
   return trades;
 }
 
-export async function GET(request: Request) {
-  if (!isLoopbackHost(request) || !isSameOrigin(request)) {
-    return NextResponse.json({ error: "Local access only" }, { status: 403 });
-  }
+function getClient() {
+  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
+  if (!convexUrl) throw new Error("Convex is not configured");
+  return new ConvexHttpClient(convexUrl);
+}
 
-  const token = process.env.MT5_SYNC_TOKEN;
-  if (!token || token.length < 32) {
+export async function GET(request: Request) {
+  const syncToken = bearerToken(request);
+  if (!syncToken) {
+    return NextResponse.json({ error: "Bearer token required" }, { status: 401 });
+  }
+  try {
+    const result = await getClient().action(api.mt5Actions.pollMT5Update, {
+      syncToken,
+    });
+    return NextResponse.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    const unauthorized = message.includes("Unauthorized");
+    if (!unauthorized) {
+      console.error("[mt5-sync] Poll request failed:", message);
+    }
     return NextResponse.json(
-      { error: "Local MT5 sync is not configured. Restart the app after setting MT5_SYNC_TOKEN." },
-      { status: 503 },
+      { error: unauthorized ? "Unauthorized" : "MT5 update check failed" },
+      { status: unauthorized ? 401 : 502 },
     );
   }
-
-  const requestUrl = new URL(request.url);
-  const port = requestUrl.port || (requestUrl.protocol === "https:" ? "443" : "80");
-  return NextResponse.json({
-    endpoint: `http://127.0.0.1:${port}/api/mt5/sync`,
-    token,
-  });
 }
 
 export async function POST(request: Request) {
-  if (!isLoopbackHost(request)) {
-    return NextResponse.json({ error: "Local access only" }, { status: 403 });
+  const syncToken = bearerToken(request);
+  if (!syncToken) {
+    return NextResponse.json({ error: "Bearer token required" }, { status: 401 });
   }
-  if (request.headers.has("origin") && !isSameOrigin(request)) {
-    return NextResponse.json({ error: "Cross-origin requests are not allowed" }, { status: 403 });
-  }
-
-  const token = process.env.MT5_SYNC_TOKEN;
-  if (!token || token.length < 32) {
-    return NextResponse.json({ error: "Local MT5 sync is not configured" }, { status: 503 });
-  }
-  if (!hasValidToken(request, token)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
   const contentLength = Number(request.headers.get("content-length") ?? 0);
   if (contentLength > MAX_BODY_BYTES) {
     return NextResponse.json({ error: "Request body is too large" }, { status: 413 });
@@ -175,40 +147,50 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ error: "Request body must be valid JSON" }, { status: 400 });
   }
-
   if (!isRecord(payload)) {
     return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
   }
 
-  const { serverName, accountLogin } = payload;
   const trades = parseTrades(payload.trades);
   if (
-    typeof serverName !== "string" ||
-    serverName.length === 0 ||
-    serverName.length > 128 ||
-    typeof accountLogin !== "string" ||
-    !/^\d{1,20}$/.test(accountLogin) ||
+    !Number.isSafeInteger(payload.requestId) ||
+    (payload.requestId as number) < 1 ||
+    typeof payload.serverName !== "string" ||
+    payload.serverName.length === 0 ||
+    payload.serverName.length > 128 ||
+    typeof payload.accountLogin !== "string" ||
+    !/^\d{1,20}$/.test(payload.accountLogin) ||
+    typeof payload.isFinalBatch !== "boolean" ||
     trades === null
   ) {
-    return NextResponse.json({ error: "Invalid account details or trade batch" }, { status: 400 });
-  }
-
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
-  if (!convexUrl) {
-    return NextResponse.json({ error: "Convex is not configured" }, { status: 503 });
+    return NextResponse.json({ error: "Invalid MT5 update batch" }, { status: 400 });
   }
 
   try {
-    const client = new ConvexHttpClient(convexUrl);
-    const result = await client.action(api.mt5Actions.syncTradesFromTerminal, {
-      syncToken: token,
-      serverName,
-      accountLogin,
+    const result = await getClient().action(api.mt5Actions.uploadMT5Batch, {
+      syncToken,
+      requestId: payload.requestId as number,
+      serverName: payload.serverName,
+      accountLogin: payload.accountLogin,
       trades,
+      isFinalBatch: payload.isFinalBatch,
     });
     return NextResponse.json(result);
   } catch (error) {
-    console.error("[mt5-sync] Failed to save terminal sync batch:", error);
-    return NextResponse.json({ error: "Failed to save MT5 history" }, { status: 502 });
+    const message = error instanceof Error ? error.message : "";
+    const unauthorized = message.includes("Unauthorized");
+    if (!unauthorized) {
+      console.error("[mt5-sync] Upload failed:", message);
+    }
+    return NextResponse.json(
+      {
+        error: unauthorized
+          ? "Unauthorized"
+          : message.includes("no longer active")
+            ? "MT5 update is no longer active"
+            : "Failed to save MT5 history",
+      },
+      { status: unauthorized ? 401 : 502 },
+    );
   }
 }

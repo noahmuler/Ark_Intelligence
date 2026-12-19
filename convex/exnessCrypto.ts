@@ -1,6 +1,7 @@
 "use node";
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { env } from "./_generated/server";
 
 export type ExnessCredentials = {
   apiKey: string;
@@ -16,7 +17,7 @@ export type EncryptedCredentials = {
 };
 
 function getEncryptionKey(): Buffer {
-  const value = process.env.EXNESS_CREDENTIALS_ENCRYPTION_KEY?.trim();
+  const value = env.EXNESS_CREDENTIALS_ENCRYPTION_KEY?.trim();
   if (!value) {
     throw new Error("EXNESS_CREDENTIALS_ENCRYPTION_KEY is not configured");
   }

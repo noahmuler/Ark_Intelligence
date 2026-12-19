@@ -6,21 +6,36 @@ import {
   createPublicKey,
   sign,
 } from "node:crypto";
-import { action } from "./_generated/server";
+import { action, internalAction, type ActionCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
+import { getActionUserId } from "./lib/auth";
 import {
   decryptCredentials,
-  type EncryptedCredentials,
+  encryptCredentials,
   type ExnessCredentials,
 } from "./exnessCrypto";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const MAX_INITIAL_HISTORY_DAYS = 90;
-const MAX_RANGE_REQUESTS = 100;
+const MAX_RANGE_REQUESTS = 2_000;
 const MAX_PAGES_PER_RANGE = 50;
 const PAGE_SIZE = 200;
 const BATCH_SIZE = 100;
+type UserId = Id<"users">;
+type StoredExnessConnection = {
+  encryptedCredentials: string;
+  iv: string;
+  authTag: string;
+  accessPoint: string;
+  lastSynced: number;
+  isConnected: boolean;
+};
+type ExnessSyncResult = {
+  success: true;
+  tradesCount: number;
+  lastSynced: number;
+};
 
 type OpenDeal = {
   dealId: string;
@@ -469,7 +484,7 @@ async function fetchDeals(
   const earliest = now - ageDays * DAY_MS;
   const requestedStart = lastSynced
     ? Math.max(lastSynced - 5 * 60_000, earliest)
-    : now - Math.min(ageDays, MAX_INITIAL_HISTORY_DAYS) * DAY_MS;
+    : earliest;
   const rangeSize = rangeDays * DAY_MS;
   const rangeCount = Math.ceil((now - requestedStart) / rangeSize);
   if (rangeCount > MAX_RANGE_REQUESTS) {
@@ -523,13 +538,30 @@ async function getAccount(
   return text(result.currency);
 }
 
+async function storeDeals(
+  ctx: ActionCtx,
+  userId: UserId,
+  brokerAccountId: Id<"broker_accounts">,
+  deals: DealResult,
+) {
+  let insertedTrades = 0;
+  const total = Math.max(deals.openDeals.length, deals.trades.length);
+  for (let offset = 0; offset < total; offset += BATCH_SIZE) {
+    const result = await ctx.runMutation(internal.exness.storeDeals, {
+      userId,
+      brokerAccountId,
+      openDeals: deals.openDeals.slice(offset, offset + BATCH_SIZE),
+      trades: deals.trades.slice(offset, offset + BATCH_SIZE),
+    });
+    insertedTrades += result.insertedTrades;
+  }
+  return insertedTrades;
+}
+
 async function syncWithCredentials(
-  ctx: {
-    runMutation: (mutation: typeof internal.exness.storeDeals, args: {
-      openDeals: OpenDeal[];
-      trades: ImportedTrade[];
-    }) => Promise<{ insertedTrades: number }>;
-  },
+  ctx: ActionCtx,
+  userId: UserId,
+  brokerAccountId: Id<"broker_accounts">,
   credentials: ExnessCredentials,
   accessPoint: string | undefined,
   lastSynced: number | undefined,
@@ -541,16 +573,7 @@ async function syncWithCredentials(
     getAccount(credentials, privateKey, resolvedAccessPoint),
     fetchDeals(credentials, privateKey, resolvedAccessPoint, lastSynced),
   ]);
-
-  let insertedTrades = 0;
-  const total = Math.max(deals.openDeals.length, deals.trades.length);
-  for (let offset = 0; offset < total; offset += BATCH_SIZE) {
-    const result = await ctx.runMutation(internal.exness.storeDeals, {
-      openDeals: deals.openDeals.slice(offset, offset + BATCH_SIZE),
-      trades: deals.trades.slice(offset, offset + BATCH_SIZE),
-    });
-    insertedTrades += result.insertedTrades;
-  }
+  const insertedTrades = await storeDeals(ctx, userId, brokerAccountId, deals);
 
   return {
     accessPoint: resolvedAccessPoint,
@@ -563,69 +586,199 @@ async function syncWithCredentials(
 
 export const connectExness = action({
   args: {
-    encryptedCredentials: v.string(),
-    iv: v.string(),
-    authTag: v.string(),
+    brokerAccountId: v.id("broker_accounts"),
+    apiKey: v.string(),
+    privateKey: v.string(),
+    accountId: v.string(),
+    discoveryBaseUrl: v.string(),
+    confirmSourceReplacement: v.boolean(),
   },
   handler: async (ctx, args) => {
-    const encrypted: EncryptedCredentials = args;
-    const credentials = decryptCredentials(encrypted);
-    const result = await syncWithCredentials(ctx, credentials, undefined, undefined);
-    await ctx.runMutation(internal.exness.saveConnection, {
-      ...args,
-      accountId: result.accountId,
-      accessPoint: result.accessPoint,
-      ...(result.accountCurrency
-        ? { accountCurrency: result.accountCurrency }
-        : {}),
-      lastSynced: result.lastSynced,
+    const userId = await getActionUserId(ctx);
+    if (!userId) throw new Error("Authentication required");
+    const account = await ctx.runQuery(internal.brokerAccounts.getOwned, {
+      userId,
+      brokerAccountId: args.brokerAccountId,
     });
+    if (!account) throw new Error("Broker account not found");
 
-    return {
-      success: true,
-      accountId: result.accountId,
-      ...(result.accountCurrency
-        ? { accountCurrency: result.accountCurrency }
-        : {}),
-      tradesCount: result.insertedTrades,
-      lastSynced: result.lastSynced,
+    const credentials: ExnessCredentials = {
+      apiKey: args.apiKey.trim(),
+      privateKey: args.privateKey.trim(),
+      accountId: args.accountId.trim(),
+      discoveryBaseUrl: args.discoveryBaseUrl.trim(),
     };
+    if (
+      !credentials.apiKey ||
+      !credentials.privateKey ||
+      !credentials.accountId ||
+      !credentials.discoveryBaseUrl
+    ) {
+      throw new Error("All Exness API fields are required");
+    }
+    if (
+      credentials.apiKey.length > 512 ||
+      credentials.privateKey.length > 4096 ||
+      credentials.accountId.length > 20
+    ) {
+      throw new Error("One or more Exness API fields exceed the allowed length");
+    }
+
+    const signingKey = loadSigningKey(credentials.privateKey);
+    const accessPoint = await discoverAccessPoint(credentials, signingKey);
+    const [accountCurrency, deals] = await Promise.all([
+      getAccount(credentials, signingKey, accessPoint),
+      fetchDeals(credentials, signingKey, accessPoint),
+    ]);
+
+    const sourceChanged =
+      account.source !== "exness-api" ||
+      account.externalAccountId !== credentials.accountId;
+    if (sourceChanged && !args.confirmSourceReplacement) {
+      throw new Error("Confirm source replacement before replacing this account's history");
+    }
+    let sourceActivated = false;
+    try {
+      if (sourceChanged) {
+        await ctx.runMutation(internal.brokerAccounts.activateSource, {
+          userId,
+          brokerAccountId: account._id,
+          source: "exness-api",
+          externalAccountId: credentials.accountId,
+          includeAllHistory: true,
+        });
+        sourceActivated = true;
+      }
+
+      const encrypted = encryptCredentials(credentials);
+      const lastSynced = Date.now();
+      await ctx.runMutation(internal.exness.saveConnection, {
+        userId,
+        brokerAccountId: account._id,
+        accountId: credentials.accountId,
+        ...encrypted,
+        accessPoint,
+        ...(accountCurrency ? { accountCurrency } : {}),
+        lastSynced,
+      });
+      const insertedTrades = await storeDeals(
+        ctx,
+        userId,
+        account._id,
+        deals,
+      );
+      await ctx.runMutation(internal.exness.updateLastSynced, {
+        userId,
+        brokerAccountId: account._id,
+        lastSynced,
+        ...(accountCurrency ? { accountCurrency } : {}),
+      });
+      return {
+        success: true,
+        accountId: credentials.accountId,
+        ...(accountCurrency ? { accountCurrency } : {}),
+        tradesCount: insertedTrades,
+        lastSynced,
+      };
+    } catch (error) {
+      if (sourceActivated) {
+        await ctx.runMutation(internal.exness.markSyncError, {
+          userId,
+          brokerAccountId: account._id,
+          message: error instanceof Error ? error.message : "Exness sync failed",
+        });
+      }
+      throw error;
+    }
   },
 });
 
 export const syncExnessTrades = action({
-  args: {},
-  handler: async (ctx) => {
-    const stored = await ctx.runQuery(internal.exness.getStoredConnection, {});
+  args: { brokerAccountId: v.id("broker_accounts") },
+  handler: async (ctx, args): Promise<ExnessSyncResult> => {
+    const userId = await getActionUserId(ctx);
+    if (!userId) throw new Error("Authentication required");
+    const stored: StoredExnessConnection | null = await ctx.runQuery(
+      internal.exness.getStoredConnection,
+      { userId, brokerAccountId: args.brokerAccountId },
+    );
     if (!stored?.isConnected || !stored.encryptedCredentials) {
-      return {
-        success: false,
-        tradesCount: 0,
-        lastSynced: 0,
-        message: "Exness API is not the active journal connection. Connect it again to switch from MT5.",
-      };
+      throw new Error("No active Exness API connection exists for this account");
     }
+    return syncStoredConnection(ctx, userId, args.brokerAccountId, stored);
+  },
+});
 
-    const encrypted: EncryptedCredentials = {
-      encryptedCredentials: stored.encryptedCredentials,
-      iv: stored.iv,
-      authTag: stored.authTag,
-    };
-    const credentials = decryptCredentials(encrypted);
+async function syncStoredConnection(
+  ctx: ActionCtx,
+  userId: UserId,
+  brokerAccountId: Id<"broker_accounts">,
+  stored: {
+    encryptedCredentials: string;
+    iv: string;
+    authTag: string;
+    accessPoint: string;
+    lastSynced: number;
+  },
+): Promise<ExnessSyncResult> {
+  try {
+    const credentials = decryptCredentials(stored);
     const result = await syncWithCredentials(
       ctx,
+      userId,
+      brokerAccountId,
       credentials,
       stored.accessPoint,
       stored.lastSynced,
     );
     await ctx.runMutation(internal.exness.updateLastSynced, {
+      userId,
+      brokerAccountId,
       lastSynced: result.lastSynced,
+      ...(result.accountCurrency ? { accountCurrency: result.accountCurrency } : {}),
     });
-
     return {
       success: true,
       tradesCount: result.insertedTrades,
       lastSynced: result.lastSynced,
     };
+  } catch (error) {
+    await ctx.runMutation(internal.exness.markSyncError, {
+      userId,
+      brokerAccountId,
+      message: error instanceof Error ? error.message : "Exness sync failed",
+    });
+    throw error;
+  }
+}
+
+export const syncAllExness = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const connections = await ctx.runQuery(
+      internal.exness.getConnectedConnections,
+      {},
+    );
+    let synced = 0;
+    let failed = 0;
+    for (const connection of connections) {
+      if (!connection.brokerAccountId || !connection.encryptedCredentials) continue;
+      try {
+        await syncStoredConnection(
+          ctx,
+          connection.userId,
+          connection.brokerAccountId,
+          connection,
+        );
+        synced++;
+      } catch (error) {
+        failed++;
+        console.error(
+          "[exness-sync] Scheduled account sync failed:",
+          error instanceof Error ? error.message : "unknown error",
+        );
+      }
+    }
+    return { synced, failed };
   },
 });

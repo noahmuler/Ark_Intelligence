@@ -1,15 +1,14 @@
 import { query } from "./_generated/server";
-import { v } from "convex/values";
+import { requireReadyUserId } from "./lib/auth";
 
 // Get all trades for a user
 export const getUserTrades = query({
-  args: {
-    userId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireReadyUserId(ctx);
     const trades = await ctx.db
       .query("mt5_trades")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
       .order("desc")
       .take(100);
 
@@ -19,13 +18,12 @@ export const getUserTrades = query({
 
 // Get recent trades (last 20) - for UI table pagination only
 export const getRecentTrades = query({
-  args: {
-    userId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireReadyUserId(ctx);
     const trades = await ctx.db
       .query("mt5_trades")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
       .order("desc")
       .take(20);
 
@@ -35,13 +33,12 @@ export const getRecentTrades = query({
 
 // Get all trades for metrics calculation - full dataset
 export const getAllTrades = query({
-  args: {
-    userId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireReadyUserId(ctx);
     const trades = await ctx.db
       .query("mt5_trades")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
       .collect();
 
     return trades;
@@ -50,13 +47,12 @@ export const getAllTrades = query({
 
 // Calculate trading metrics
 export const getTradingMetrics = query({
-  args: {
-    userId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireReadyUserId(ctx);
     const trades = await ctx.db
       .query("mt5_trades")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
       .collect();
 
     if (trades.length === 0) {
@@ -191,13 +187,12 @@ export const getTradingMetrics = query({
 
 // Get equity curve data
 export const getEquityCurve = query({
-  args: {
-    userId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireReadyUserId(ctx);
     const trades = await ctx.db
       .query("mt5_trades")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
       .collect();
 
     if (trades.length === 0) {

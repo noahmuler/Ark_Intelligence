@@ -1,5 +1,3 @@
-# Broker Account Auto-Sync
+# Authenticated Broker Accounts and Source-Scoped Imports
 
-The Journal supports up to 10 Broker Accounts for the single-user MVP. Exness API is the preferred Broker Source, with MT5 terminal/CSV available as a fallback.
-
-The implementation will treat broker identity and execution fields as imported read-only data, while Journal Annotations remain user-owned and must never be deleted by source replacement or synchronization. Source switches replace broker data but preserve annotations. Combined metrics use a selectable base currency, with USD as the default and no converted aggregate when dedicated FX data is unavailable.
+The Journal is moving from a fixed single-user identity to authenticated, multi-user Broker Accounts, so Convex Auth resolves ownership server-side and a verified initial owner migrates legacy `"user-1"` records before regular use. Each Broker Account has one explicitly selected source; replacing it requires confirmation, clears imported broker records, and retains Journal Annotations. MT5 Investor Access uses a revocable per-account token whose verifier is stored by Ark, while the investor password remains in the user's terminal. This model was chosen over shared-user ownership and password submission to keep account isolation explicit and broker credentials out of the MT5-to-Ark sync protocol.

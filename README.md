@@ -21,9 +21,9 @@ Ark Intelligence is a data-dense, AI-first platform that transforms raw market d
 
 ### Technical Architecture
 - **Frontend**: Next.js 16 with App Router, TypeScript, Tailwind CSS
-- **State Management**: TanStack Query for real-time data
+- **State Management**: Convex subscriptions for live journal data; TanStack Query for client-side API caching
 - **Charts**: Lightweight Charts (TradingView) integration ready
-- **Backend**: Next.js API routes with AI processing capabilities
+- **Backend**: Convex for authenticated journal data and scheduled sync, with Next.js route handlers for browser and MT5 integrations
 - **Real-time**: WebSocket support for live data streaming
 
 ## Getting Started
@@ -149,30 +149,52 @@ NEXT_PUBLIC_CONVEX_SITE_URL=your_convex_site_url
 
 Run `./scripts/github-publish-spec-wizard.sh` to authenticate GitHub CLI and publish the checked-in feature spec as a `ready-for-agent` issue.
 
-### Free Local MT5 Investor-Account Sync
+### Broker Connections and Authentication
 
-The Trading Journal can sync closed MT5 deals without MetaApi or another paid bridge. The MT5 terminal runs locally on the same Mac as the dashboard and keeps the investor password; the dashboard only receives read-only trade history over localhost.
+The Journal supports up to 10 Exness Broker Accounts per user. Choose one connection method for each account:
 
-1. In `.env.local`, configure `MT5_SYNC_TOKEN` with a private value of at least 32 characters. Use a different value for each machine. After starting the local Convex deployment, run `node scripts/configureLocalMt5Sync.mjs` to safely copy the key into that local backend.
-2. Start the dashboard and open `http://localhost:3000/settings`. Download `ArkJournalSync.mq5` and copy the displayed local sync key.
-3. In MT5, sign in with the investor password, open **File → Open Data Folder**, and place the EA in `MQL5/Experts`. Open it in MetaEditor and compile.
-4. In MT5, allow `http://127.0.0.1:3000` under **Tools → Options → Expert Advisors → Allow WebRequest for listed URL**.
-5. Attach **ArkJournalSync** to a chart. Set its endpoint and sync key from Settings, then enable Algo Trading. Keep MT5 and the local dashboard running.
+- **Exness Trading API** — read-only account/history access, synced automatically every five minutes. The API key ID, Ed25519 private key, account ID, and HTTPS DNS gateway URL are entered in Settings. Provider history limits apply; the app does not place or modify trades.
+- **MT5 Investor Access** — the investor password remains in the user's MT5 terminal and is never sent to Ark. A hosted Expert Advisor polls for manual update requests every 60 seconds and sends history using a revocable per-account token. The token is shown once and only its hash is stored.
+- **CSV Import** — remains a separate manual import source.
 
-The sync key authorizes updates to the local journal and should be treated like a password. Do not expose the Next.js server or share the key. Disconnecting in Settings does not stop the EA; remove it from the chart first.
+When switching a Broker Account to a different source or login, select the intended account and confirm replacement. Imported broker records are cleared; Journal Annotations are retained. Numeric account IDs from different sources are never matched automatically. MT5 history can be imported in full or limited to the last 30 days; full history is selected by default. A manual MT5 update times out in the UI after 120 seconds and can be retried.
 
-The Expert Advisor source is [`public/mt5/ArkJournalSync.mq5`](./public/mt5/ArkJournalSync.mq5). It must be compiled with MetaEditor on the user's MT5 installation; this project does not include MetaEditor.
+#### Convex Auth setup
 
-### Free Exness Trading API Sync (Recommended)
+The app uses Convex Auth email/password and passwordless email links. Configure these environment variables on the active Convex deployment (local development and production have separate values):
 
-The Settings page also supports Exness's read-only Trading API. Unlike a bearer-token API, Exness requires an API key ID, an Ed25519 private signing key, the trading account ID, and the HTTPS DNS gateway URL shown in Key Management. Ark discovers the account Access Point and reads account/deal history; it does not place or modify trades. API history sync runs every minute and initially imports up to the latest 90 days, subject to the age and range limits returned by Exness.
+- `RESEND_API_KEY` — Resend API key used to deliver verification, magic-link, and recovery emails.
+- `SENDER_EMAIL` — sender address on a domain verified with Resend.
+- `SITE_URL` — recommended; the public app origin used for authentication links.
+- `INITIAL_OWNER_EMAIL` — verified email address authorized to migrate existing `"user-1"` journal data and complete initial setup.
+- `EXNESS_CREDENTIALS_ENCRYPTION_KEY` — required only for Exness API connections; a 32-byte key encoded as hex or base64.
 
-1. In Exness Key Management, create a Trading API key scoped to the intended account with read-only permissions. Copy the API key ID, private key, account ID, and DNS widget gateway URL.
-2. Generate a 32-byte encryption key, for example with `node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64"))'`.
-3. Set `EXNESS_CREDENTIALS_ENCRYPTION_KEY` to that value in `.env.local` and in the active Convex deployment (`npx convex env set EXNESS_CREDENTIALS_ENCRYPTION_KEY "<same value>"`). Keep it private and do not commit it. The API key and signing key are encrypted with this key before they are stored.
-4. Restart the app, open Settings on this Mac, and enter the Exness credentials in the **Exness Africa API** card. Use the DNS widget gateway URL, not a copied Access Point host.
+Set the required values with `npx convex env set NAME "value"` for the selected deployment. Do not put secret values in source control or expose them through `NEXT_PUBLIC_` variables. Keep the Exness encryption key backed up securely: existing encrypted credentials cannot be decrypted without the original key.
 
-The connection form and sync endpoints only accept same-origin requests on localhost. The MT5 Desktop method remains available as a free alternative below the API card. Only one method is active for the journal at a time to avoid overlapping imports from the same account; connecting either method switches the selected source.
+For example, generate a fresh Exness encryption key with:
+
+```bash
+node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64"))'
+```
+
+The configured initial owner must sign up and verify `INITIAL_OWNER_EMAIL`, then complete the setup flow. Protected Journal and Broker Account functions remain unavailable until legacy migration is complete. Regular users should sign up after that setup has finished.
+
+#### MT5 Investor setup
+
+1. In Settings, configure an MT5 account and copy its one-time sync token into the EA's `SyncToken` input. Copy the displayed hosted endpoint into `SyncEndpoint`.
+2. On the Mac, run MT5 under Wine. Sign in to the terminal with the investor password, open **File → Open Data Folder**, place [`ArkJournalSync.mq5`](./public/mt5/ArkJournalSync.mq5) in `MQL5/Experts`, then compile it with MetaEditor.
+3. Allow the hosted endpoint's domain under **Tools → Options → Expert Advisors → Allow WebRequest for listed URL**. Attach the EA to a chart and keep MT5 running.
+4. Request **Update now** in Settings. The EA polls at 60-second intervals and uploads account history in batches.
+
+The EA must be compiled with MetaEditor on the user's MT5 installation; this project does not include MetaEditor. Disconnecting an account revokes its token; rotating the token also invalidates the previously issued value.
+
+#### Exness Trading API setup
+
+1. In Exness Key Management, create a read-only Trading API key for the intended account. Copy its API key ID, Ed25519 private key, account ID, and DNS gateway URL.
+2. Set `EXNESS_CREDENTIALS_ENCRYPTION_KEY` in the active Convex deployment.
+3. In Settings, choose **Exness Trading API**, enter those values, and connect. Successful background syncs run every five minutes; use **Sync now** for a manual refresh.
+
+Credentials are encrypted before storage. The DNS gateway and discovered Access Point must use HTTPS Exness domains.
 
 ### Required APIs for Full Functionality
 

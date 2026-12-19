@@ -89,10 +89,9 @@ export default function DeepAnalytics() {
   const router = useRouter();
 
   // ── Convex queries ──────────────────────────────────────────────────────────
-  const connection = useQuery(api.mt5.getMT5Connection, { userId: "user-1" });
-  const isConnected = connection?.isConnected ?? false;
-  const metrics = useQuery(api.mt5Queries.getTradingMetrics, { userId: "user-1" });
-  const allTrades = useQuery(api.mt5Queries.getAllTrades, { userId: "user-1" });
+  const accounts = useQuery(api.brokerAccounts.list, {});
+  const metrics = useQuery(api.mt5Queries.getTradingMetrics, {});
+  const allTrades = useQuery(api.mt5Queries.getAllTrades, {});
 
   // ── Derived trade sets (ALL hooks ABOVE any early return) ───────────────────
   const actualTrades = useMemo(
@@ -558,12 +557,12 @@ export default function DeepAnalytics() {
     }
 
     // 6. Execution: cost-drag efficiency
-    const totalCommission = actualTrades.reduce((s, t) => s + ((t as any).commission || 0), 0);
-    const totalSwap = actualTrades.reduce((s, t) => s + ((t as any).swap || 0), 0);
+    const totalCommission = actualTrades.reduce((s, t) => s + (t.commission || 0), 0);
+    const totalSwap = actualTrades.reduce((s, t) => s + (t.swap || 0), 0);
     const hasCostData = totalCommission !== 0 || totalSwap !== 0;
     const absTotalPnL = Math.abs(metrics?.totalPnL ?? 0);
     const costDrag = hasCostData && absTotalPnL > 0 ? (Math.abs(totalCommission) + Math.abs(totalSwap)) / absTotalPnL : 0;
-    let execution = hasCostData ? Math.max(0, Math.min(10, 10 - costDrag * 100)) : 5;
+    const execution = hasCostData ? Math.max(0, Math.min(10, 10 - costDrag * 100)) : 5;
 
     const overall = Math.round((riskManagement + discipline + patience + entryTiming + exitTiming + execution) / 6 * 10) / 10;
 
@@ -579,7 +578,15 @@ export default function DeepAnalytics() {
   }, [actualTrades, metrics, winningTrades, losingTrades, averageRR, avgWinningTrade, avgLosingTrade, tpHitPercent]);
 
   // ── Not connected state ─────────────────────────────────────────────────────
-  if (!isConnected) {
+  if (accounts === undefined || allTrades === undefined) {
+    return (
+      <MainLayout>
+        <div className="p-6 text-purple-200">Loading analytics…</div>
+      </MainLayout>
+    );
+  }
+
+  if (accounts.length === 0 && allTrades.length === 0) {
     return (
       <MainLayout>
         <div className="p-3 sm:p-4 lg:p-6 h-full">
@@ -594,7 +601,7 @@ export default function DeepAnalytics() {
             <div className="flex flex-col items-center justify-center min-h-[400px]">
               <h2 className="text-2xl font-semibold text-white text-center">No Broker Account Connected</h2>
               <p className="mt-3 text-purple-300 text-center max-w-md">
-                Connect your MT5 Investor account to access deep analytics.
+                Connect an Exness API or MT5 Investor account to access deep analytics.
               </p>
             </div>
           </div>
@@ -627,11 +634,11 @@ export default function DeepAnalytics() {
                   Comprehensive trading performance metrics and session analysis
                 </p>
               </div>
-              {connection && (
+              {accounts.length > 0 && (
                 <div className="flex items-center gap-2">
-                  <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+                  <div className={`h-2 w-2 rounded-full ${accounts.some((account) => account.status === "connected") ? "animate-pulse bg-green-500" : "bg-amber-500"}`} />
                   <span className="text-purple-400 text-xs">
-                    {connection.serverName} — {connection.accountLogin}
+                    {accounts.length} Broker Account{accounts.length === 1 ? "" : "s"}
                   </span>
                 </div>
               )}

@@ -2,8 +2,7 @@
 // IMPORTANT: `convex/crons.ts` must default-export a Crons object.
 
 import { cronJobs } from "convex/server";
-import { internal } from "./_generated/api";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 
 const cron = cronJobs();
 
@@ -26,7 +25,7 @@ cron.interval(
 cron.interval(
   "sync Exness account history",
   { minutes: 5 },
-  api.exnessActions.syncExnessTrades,
+  internal.exnessActions.syncAllExness,
   {}
 );
 

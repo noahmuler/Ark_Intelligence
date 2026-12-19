@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  canSyncExnessAccount,
   getAccountSyncStatus,
   isTradeRecord,
   stableImportedRecordIdentity,
@@ -38,6 +39,33 @@ test("disconnected accounts remain history-only", () => {
       now: Date.now(),
     }),
     "disconnected",
+  );
+});
+
+test("Exness sync is available only for an active API connection", () => {
+  assert.equal(
+    canSyncExnessAccount({
+      source: "exness-api",
+      status: "pending",
+      hasActiveExnessConnection: false,
+    }),
+    false,
+  );
+  assert.equal(
+    canSyncExnessAccount({
+      source: "exness-api",
+      status: "connected",
+      hasActiveExnessConnection: false,
+    }),
+    false,
+  );
+  assert.equal(
+    canSyncExnessAccount({
+      source: "exness-api",
+      status: "connected",
+      hasActiveExnessConnection: true,
+    }),
+    true,
   );
 });
 

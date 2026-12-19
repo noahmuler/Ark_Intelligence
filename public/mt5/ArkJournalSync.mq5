@@ -2,7 +2,7 @@
 #property version   "1.00"
 #property description "Read-only local trade-history sync for Ark Intelligence"
 
-input string SyncEndpoint = "http://127.0.0.1:3000/api/mt5/sync";
+input string SyncEndpoint = "https://your-domain.example/api/mt5/sync";
 input string SyncToken = "";
 input int SyncIntervalSeconds = 60;
 input int TradesPerBatch = 100;
@@ -129,13 +129,16 @@ string SerializeDeal(ulong ticket)
    );
 }
 
-bool SendBatch(string tradesJson)
+bool SendBatch(string tradesJson, long requestId, bool isFinalBatch)
 {
    string body = StringFormat(
-      "{\"serverName\":\"%s\",\"accountLogin\":\"%s\",\"trades\":[%s]}",
+      "{\"requestId\":%s,\"serverName\":\"%s\",\"accountLogin\":\"%s\","
+      "\"trades\":[%s],\"isFinalBatch\":%s}",
+      LongToString(requestId),
       JsonEscape(AccountInfoString(ACCOUNT_SERVER)),
       LongToString(AccountInfoInteger(ACCOUNT_LOGIN)),
-      tradesJson
+      tradesJson,
+      isFinalBatch ? "true" : "false"
    );
    char data[];
    char response[];
@@ -164,7 +167,56 @@ bool SendBatch(string tradesJson)
    return true;
 }
 
-void SyncHistory()
+long JsonLongField(string body, string field)
+{
+   string key = "\"" + field + "\":";
+   int position = StringFind(body, key);
+   if(position < 0)
+      return 0;
+   position += StringLen(key);
+   while(position < StringLen(body) && StringGetCharacter(body, position) == ' ')
+      position++;
+   int end = position;
+   while(end < StringLen(body))
+   {
+      ushort character = StringGetCharacter(body, end);
+      if((character < '0' || character > '9') && character != '-')
+         break;
+      end++;
+   }
+   if(end == position)
+      return 0;
+   return StringToInteger(StringSubstr(body, position, end - position));
+}
+
+bool PollForUpdate(long &requestId, long &historyFrom)
+{
+   char data[];
+   char response[];
+   string responseHeaders;
+   string headers = "Authorization: Bearer " + SyncToken + "\r\n";
+   ResetLastError();
+   int status = WebRequest("GET", SyncEndpoint, headers, 10000, data, response, responseHeaders);
+   if(status < 0)
+   {
+      PrintFormat("Ark Journal sync: update check failed (%d). Check the hosted endpoint and allowed URL.", GetLastError());
+      return false;
+   }
+   if(status < 200 || status >= 300)
+   {
+      PrintFormat("Ark Journal sync: update check returned HTTP %d.", status);
+      return false;
+   }
+
+   string body = CharArrayToString(response, 0, -1, CP_UTF8);
+   if(StringFind(body, "\"syncRequested\":true") < 0)
+      return false;
+   requestId = JsonLongField(body, "requestId");
+   historyFrom = JsonLongField(body, "historyFrom");
+   return requestId > 0;
+}
+
+void SyncHistory(long requestId, long historyFrom)
 {
    if(syncing)
       return;
@@ -175,18 +227,8 @@ void SyncHistory()
    }
 
    syncing = true;
-   string checkpointPrefix = "ArkJournalSync_" + LongToString(AccountInfoInteger(ACCOUNT_LOGIN));
-   string checkpointTimeName = checkpointPrefix + "_time";
-   string checkpointTicketName = checkpointPrefix + "_ticket";
-   long checkpointTime = 0;
-   ulong checkpointTicket = 0;
-   if(GlobalVariableCheck(checkpointTimeName) && GlobalVariableCheck(checkpointTicketName))
-   {
-      checkpointTime = (long)GlobalVariableGet(checkpointTimeName);
-      checkpointTicket = (ulong)GlobalVariableGet(checkpointTicketName);
-   }
-
-   if(!HistorySelect(0, TimeCurrent()))
+   datetime startTime = historyFrom > 0 ? (datetime)historyFrom : 0;
+   if(!HistorySelect(startTime, TimeCurrent()))
    {
       PrintFormat("Ark Journal sync: could not read account history (%d).", GetLastError());
       syncing = false;
@@ -199,25 +241,11 @@ void SyncHistory()
    int batchCount = 0;
    int syncedCount = 0;
    bool allBatchesSucceeded = true;
-   long newestHistoryTime = checkpointTime;
-   ulong newestHistoryTicket = checkpointTicket;
 
    for(int i = 0; i < total; i++)
    {
       ulong ticket = HistoryDealGetTicket(i);
       if(ticket == 0)
-         continue;
-
-      long dealTime = HistoryDealGetInteger(ticket, DEAL_TIME_MSC);
-      if(dealTime > newestHistoryTime ||
-         (dealTime == newestHistoryTime && ticket > newestHistoryTicket))
-      {
-         newestHistoryTime = dealTime;
-         newestHistoryTicket = ticket;
-      }
-
-      if(dealTime < checkpointTime ||
-         (dealTime == checkpointTime && ticket <= checkpointTicket))
          continue;
 
       string trade = SerializeDeal(ticket);
@@ -232,7 +260,7 @@ void SyncHistory()
 
       if(batchCount >= batchLimit)
       {
-         if(!SendBatch(batch))
+         if(!SendBatch(batch, requestId, false))
          {
             allBatchesSucceeded = false;
             break;
@@ -242,26 +270,38 @@ void SyncHistory()
       }
    }
 
-   if(allBatchesSucceeded && (batchCount > 0 || syncedCount == 0))
-      allBatchesSucceeded = SendBatch(batch);
+   if(allBatchesSucceeded && batchCount > 0)
+      allBatchesSucceeded = SendBatch(batch, requestId, false);
 
    if(allBatchesSucceeded)
    {
-      if(!GlobalVariableSet(checkpointTimeName, (double)newestHistoryTime) ||
-         !GlobalVariableSet(checkpointTicketName, (double)newestHistoryTicket))
-         PrintFormat("Ark Journal sync: could not save the history checkpoint (%d).", GetLastError());
+      allBatchesSucceeded = SendBatch("", requestId, true);
+   }
+
+   if(allBatchesSucceeded)
+   {
       PrintFormat("Ark Journal sync: sent %d history records.", syncedCount);
    }
    syncing = false;
 }
 
+void CheckForUpdate()
+{
+   if(syncing || StringLen(SyncToken) < 32)
+      return;
+   long requestId = 0;
+   long historyFrom = 0;
+   if(PollForUpdate(requestId, historyFrom))
+      SyncHistory(requestId, historyFrom);
+}
+
 int OnInit()
 {
    if(StringLen(SyncToken) < 32)
-      Print("Ark Journal sync: add the local sync key in the EA inputs before syncing.");
+      Print("Ark Journal sync: add the one-time MT5 sync token in the EA inputs before syncing.");
 
    EventSetTimer((int)MathMax(15, SyncIntervalSeconds));
-   SyncHistory();
+   CheckForUpdate();
    return INIT_SUCCEEDED;
 }
 
@@ -272,5 +312,5 @@ void OnDeinit(const int reason)
 
 void OnTimer()
 {
-   SyncHistory();
+   CheckForUpdate();
 }

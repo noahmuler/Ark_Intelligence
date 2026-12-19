@@ -2,9 +2,11 @@
 
 import React, { useEffect, useState, useMemo } from "react";
 import { MainLayout } from "@/components/dashboard/MainLayout";
+import { canSyncExnessAccount } from "@/lib/brokerSync";
 import { useRouter } from "next/navigation";
-import { useQuery } from "convex/react";
+import { useAction, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
+import type { Id } from "../../../convex/_generated/dataModel";
 import { BookOpen, ArrowRight, TrendingUp, TrendingDown, DollarSign, Target, ChevronLeft, ChevronRight, PieChart } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart, BarChart, Bar, PieChart as RechartsPieChart, Pie, Cell, RadialBarChart, RadialBar } from "recharts";
 import { motion } from "framer-motion";
@@ -84,27 +86,37 @@ export default function Journal() {
   const [calendarDate, setCalendarDate] = useState(new Date());
   const [selectedPeriod, setSelectedPeriod] = useState<'all' | '7d' | '30d' | '90d' | '180d' | '365d'>('30d');
   const [retryingSync, setRetryingSync] = useState(false);
+  const [retrySyncError, setRetrySyncError] = useState("");
+  const [now, setNow] = useState(0);
   const itemsPerPage = 10;
 
-  // Fetch data from Convex
-  const connection = useQuery(api.mt5.getMT5Connection, { userId: "user-1" });
-  const isConnected = connection?.isConnected ?? false;
-  const metrics = useQuery(api.mt5Queries.getTradingMetrics, { userId: "user-1" });
-  const allTrades = useQuery(api.mt5Queries.getAllTrades, { userId: "user-1" });
-  const equityCurve = useQuery(api.mt5Queries.getEquityCurve, { userId: "user-1" });
-  const syncStatus = connection
-    ? getAccountSyncStatus({
-        isConnected: connection.isConnected,
-        lastSynced: connection.lastSynced,
-        now: Date.now(),
-      })
-    : "disconnected";
+  useEffect(() => {
+    const updateTime = () => setNow(Date.now());
+    updateTime();
+    const timer = window.setInterval(updateTime, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
-  const handleRetrySync = async () => {
+  // Fetch data from Convex
+  const accounts = useQuery(api.brokerAccounts.list, {});
+  const isConnected = accounts?.some((account) => account.status === "connected") ?? false;
+  const metrics = useQuery(api.mt5Queries.getTradingMetrics, {});
+  const allTrades = useQuery(api.mt5Queries.getAllTrades, {});
+  const equityCurve = useQuery(api.mt5Queries.getEquityCurve, {});
+  const syncExness = useAction(api.exnessActions.syncExnessTrades);
+
+  const handleRetrySync = async (brokerAccountId: Id<"broker_accounts">) => {
+    const account = accounts?.find((item) => item._id === brokerAccountId);
+    if (!account || !canSyncExnessAccount(account)) {
+      setRetrySyncError("This Exness account has no active API connection. Reconnect it in Settings before retrying.");
+      return;
+    }
     setRetryingSync(true);
+    setRetrySyncError("");
     try {
-      const response = await fetch("/api/exness/sync", { method: "POST" });
-      if (!response.ok) throw new Error("Could not retry broker sync");
+      await syncExness({ brokerAccountId });
+    } catch (error) {
+      setRetrySyncError(error instanceof Error ? error.message : "Could not retry Exness sync");
     } finally {
       setRetryingSync(false);
     }
@@ -112,11 +124,11 @@ export default function Journal() {
 
   const periodFilteredTrades = useMemo(() => {
     if (!allTrades || selectedPeriod === 'all') return allTrades ?? [];
-    const now = Date.now();
+    if (!now) return allTrades;
     const days = Number.parseInt(selectedPeriod.replace("d", ""), 10);
     const cutoff = now - days * 24 * 60 * 60 * 1000;
     return allTrades.filter((trade) => trade.closeTime >= cutoff);
-  }, [allTrades, selectedPeriod]);
+  }, [allTrades, selectedPeriod, now]);
 
   const pnlDistributionData = useMemo(() => ([
     { name: '< -$500', value: periodFilteredTrades.filter(t => t.profit < -500).length },
@@ -196,6 +208,17 @@ export default function Journal() {
 
   const trades = paginatedTrades;
 
+  if (accounts === undefined || metrics === undefined || allTrades === undefined || equityCurve === undefined) {
+    return (
+      <MainLayout>
+        <div className="p-3 sm:p-4 lg:p-6" role="status" aria-live="polite">
+          <h1 className="text-2xl sm:text-3xl font-bold text-white mb-2">Trading Journal</h1>
+          <p className="text-purple-300">Loading journal data…</p>
+        </div>
+      </MainLayout>
+    );
+  }
+
   if (!isConnected && (allTrades?.length ?? 0) === 0) {
     return (
       <MainLayout>
@@ -222,7 +245,7 @@ export default function Journal() {
                 No Broker Account Connected
               </h2>
               <p className="mt-3 text-purple-300 text-center max-w-md">
-                Connect your MT5 Investor account to unlock real-time trading analytics.
+                Connect an Exness API or MT5 Investor account to unlock trading analytics.
               </p>
 
               <button
@@ -250,33 +273,36 @@ export default function Journal() {
               <p className="text-purple-300 text-sm sm:text-base">
                 Real-time trading analytics and performance metrics
               </p>
-              {connection && (
-                <div className="mt-2 flex items-center gap-2">
-                  <div className={`w-2 h-2 rounded-full ${
-                    syncStatus === "connected"
-                      ? "bg-green-500 animate-pulse"
-                      : syncStatus === "stale"
-                        ? "bg-amber-500"
-                        : "bg-red-500"
-                  }`}></div>
-                  <span className="text-purple-400 text-xs">
-                    {syncStatus === "connected"
-                      ? `Connected: ${connection.serverName} - ${connection.accountLogin}`
-                      : syncStatus === "stale"
-                        ? `Stale: ${connection.serverName} - ${connection.accountLogin}. Last sync ${new Date(connection.lastSynced).toLocaleString()}`
-                        : `Disconnected: ${connection.serverName} - ${connection.accountLogin}. History retained`}
-                  </span>
-                  {syncStatus !== "connected" && connection.method === "exness-api" && (
-                    <button
-                      type="button"
-                      onClick={handleRetrySync}
-                      disabled={retryingSync}
-                      className="text-xs px-2 py-1 rounded border border-purple-500/50 text-purple-200 hover:bg-purple-800/40 disabled:opacity-50"
-                    >
-                      {retryingSync ? "Retrying..." : "Retry sync"}
-                    </button>
-                  )}
-                </div>
+              {accounts?.map((account) => {
+                const syncStatus = getAccountSyncStatus({
+                  isConnected: account.status === "connected",
+                  lastSynced: account.lastSyncedAt ?? 0,
+                  now: now || account.lastSyncedAt || 0,
+                });
+                return (
+                  <div key={account._id} className="mt-2 flex items-center gap-2">
+                    <div className={`h-2 w-2 rounded-full ${syncStatus === "connected" ? "animate-pulse bg-green-500" : syncStatus === "stale" ? "bg-amber-500" : "bg-red-500"}`} />
+                    <span className="text-xs text-purple-400">
+                      {account.label} · {account.source} · {syncStatus}
+                      {account.lastSyncedAt ? ` · Last sync ${new Date(account.lastSyncedAt).toLocaleString()}` : ""}
+                    </span>
+                    {account.source === "exness-api" &&
+                      canSyncExnessAccount(account) &&
+                      syncStatus !== "connected" && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRetrySync(account._id)}
+                        disabled={retryingSync}
+                        className="rounded border border-purple-500/50 px-2 py-1 text-xs text-purple-200 hover:bg-purple-800/40 disabled:opacity-50"
+                      >
+                        {retryingSync ? "Retrying…" : "Retry sync"}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {retrySyncError && (
+                <p className="mt-2 text-xs text-red-300" role="alert">{retrySyncError}</p>
               )}
             </div>
             <button

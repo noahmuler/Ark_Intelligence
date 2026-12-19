@@ -6,6 +6,22 @@ export interface AccountSyncState {
   now: number;
 }
 
+export interface ExnessSyncAccountState {
+  source: string;
+  status: string;
+  hasActiveExnessConnection: boolean;
+}
+
+export function canSyncExnessAccount(
+  account: ExnessSyncAccountState,
+): boolean {
+  return (
+    account.source === "exness-api" &&
+    account.status === "connected" &&
+    account.hasActiveExnessConnection
+  );
+}
+
 export function getAccountSyncStatus(
   state: AccountSyncState,
 ): AccountSyncStatus {
