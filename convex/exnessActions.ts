@@ -16,6 +16,11 @@ import {
   encryptCredentials,
   type ExnessCredentials,
 } from "./exnessCrypto";
+import {
+  buildDealHistoryRangeQuery,
+  buildSignedGetPayload,
+  formatExnessHttpError,
+} from "./lib/exnessProtocol";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_RANGE_REQUESTS = 2_000;
@@ -185,15 +190,14 @@ function signGetRequest(
   const timestamp = Date.now();
   const bodyHash = createHash("sha256").update("").digest("base64url");
   const payload = Buffer.from(
-    JSON.stringify({
-      api_key: apiKey,
-      idempotency_key: "",
-      timestamp,
-      sign_version: 1,
-      method: "GET",
-      path,
-      body_hash: bodyHash,
-    }),
+    JSON.stringify(
+      buildSignedGetPayload({
+        apiKey,
+        timestamp,
+        path,
+        bodyHash,
+      }),
+    ),
     "utf8",
   );
 
@@ -210,6 +214,7 @@ function signGetRequest(
 }
 
 async function getJson<T>(
+  operation: string,
   host: string,
   path: string,
   apiKey: string,
@@ -235,29 +240,27 @@ async function getJson<T>(
           ? body.trim().replace(/\s+/g, " ").slice(0, 160)
           : undefined;
       throw new Error(
-        `Exness API request failed (HTTP ${response.status}, ${contentType})${plainText ? `: ${plainText}` : ""}`,
+        formatExnessHttpError({
+          operation,
+          status: response.status,
+          contentType,
+          plainText,
+        }),
       );
     }
     throw new Error(
-      `Exness API returned an unreadable response (HTTP ${response.status}, ${contentType})`,
+      `Exness ${operation} returned an unreadable response (HTTP ${response.status}, ${contentType})`,
     );
   }
 
   if (!response.ok) {
-    const message = isRecord(parsed)
-      ? text(
-          firstValue(parsed, [
-            "error_message",
-            "description",
-            "message",
-            "error",
-          ]),
-        )
-        : undefined;
-    const code = isRecord(parsed) ? text(parsed.code) : undefined;
-    const detail = message ?? "request denied";
     throw new Error(
-      `Exness API request failed (HTTP ${response.status}, ${contentType}${code ? `, code ${code}` : ""}): ${detail}`,
+      formatExnessHttpError({
+        operation,
+        status: response.status,
+        contentType,
+        parsed,
+      }),
     );
   }
   return parsed as T;
@@ -269,7 +272,13 @@ async function discoverAccessPoint(
 ): Promise<string> {
   const gateway = baseUrl(credentials.discoveryBaseUrl);
   const path = `/v1/trading/access-point?account_id=${encodeURIComponent(credentials.accountId)}`;
-  const result = await getJson<unknown>(gateway, path, credentials.apiKey, privateKey);
+  const result = await getJson<unknown>(
+    "access-point discovery",
+    gateway,
+    path,
+    credentials.apiKey,
+    privateKey,
+  );
   if (!isRecord(result) || typeof result.access_point !== "string") {
     throw new Error("Exness access-point discovery did not return an access_point");
   }
@@ -471,9 +480,11 @@ async function fetchDeals(
   privateKey: ReturnType<typeof loadSigningKey>,
   accessPoint: string,
   lastSynced?: number,
+  accountCreateDate?: number,
 ): Promise<DealResult> {
   const limitsPath = `/v1/configuration/accounts/${encodeURIComponent(credentials.accountId)}/limits`;
   const limitsResponse = await getJson<unknown>(
+    "history limits",
     accessPoint,
     limitsPath,
     credentials.apiKey,
@@ -481,10 +492,16 @@ async function fetchDeals(
   );
   const { ageDays, rangeDays } = limitsForHistory(limitsResponse);
   const now = Date.now();
-  const earliest = now - ageDays * DAY_MS;
+  const earliest = Math.max(
+    now - ageDays * DAY_MS,
+    accountCreateDate ?? Number.NEGATIVE_INFINITY,
+  );
   const requestedStart = lastSynced
     ? Math.max(lastSynced - 5 * 60_000, earliest)
     : earliest;
+  if (requestedStart >= now) {
+    return { openDeals: [], trades: [] };
+  }
   const rangeSize = rangeDays * DAY_MS;
   const rangeCount = Math.ceil((now - requestedStart) / rangeSize);
   if (rangeCount > MAX_RANGE_REQUESTS) {
@@ -500,9 +517,10 @@ async function fetchDeals(
     do {
       const query = cursor
         ? `?cursor=${encodeURIComponent(cursor)}&limit=${PAGE_SIZE}`
-        : `?from=${Math.trunc(start)}&to=${Math.trunc(end)}&limit=${PAGE_SIZE}`;
+        : buildDealHistoryRangeQuery(start, end, PAGE_SIZE);
       const path = `/v1/history/accounts/${encodeURIComponent(credentials.accountId)}/deals${query}`;
       const response = await getJson<unknown>(
+        "deal history",
         accessPoint,
         path,
         credentials.apiKey,
@@ -531,11 +549,24 @@ async function getAccount(
   credentials: ExnessCredentials,
   privateKey: ReturnType<typeof loadSigningKey>,
   accessPoint: string,
-): Promise<string | undefined> {
+): Promise<{ currency?: string; createDate?: number }> {
   const path = `/v1/configuration/accounts/${encodeURIComponent(credentials.accountId)}/account`;
-  const result = await getJson<unknown>(accessPoint, path, credentials.apiKey, privateKey);
-  if (!isRecord(result)) return undefined;
-  return text(result.currency);
+  const result = await getJson<unknown>(
+    "account metadata",
+    accessPoint,
+    path,
+    credentials.apiKey,
+    privateKey,
+  );
+  if (!isRecord(result)) return {};
+  const createDateText = text(result.create_date);
+  const createDate = createDateText ? Date.parse(createDateText) : NaN;
+  return {
+    ...(typeof text(result.currency) === "string"
+      ? { currency: text(result.currency) }
+      : {}),
+    ...(Number.isFinite(createDate) ? { createDate } : {}),
+  };
 }
 
 async function storeDeals(
@@ -569,15 +600,23 @@ async function syncWithCredentials(
   const privateKey = loadSigningKey(credentials.privateKey);
   const resolvedAccessPoint =
     accessPoint ?? (await discoverAccessPoint(credentials, privateKey));
-  const [accountCurrency, deals] = await Promise.all([
-    getAccount(credentials, privateKey, resolvedAccessPoint),
-    fetchDeals(credentials, privateKey, resolvedAccessPoint, lastSynced),
-  ]);
+  const accountInfo = await getAccount(
+    credentials,
+    privateKey,
+    resolvedAccessPoint,
+  );
+  const deals = await fetchDeals(
+    credentials,
+    privateKey,
+    resolvedAccessPoint,
+    lastSynced,
+    accountInfo.createDate,
+  );
   const insertedTrades = await storeDeals(ctx, userId, brokerAccountId, deals);
 
   return {
     accessPoint: resolvedAccessPoint,
-    accountCurrency,
+    accountCurrency: accountInfo.currency,
     insertedTrades,
     lastSynced: Date.now(),
     accountId: credentials.accountId,
@@ -626,10 +665,14 @@ export const connectExness = action({
 
     const signingKey = loadSigningKey(credentials.privateKey);
     const accessPoint = await discoverAccessPoint(credentials, signingKey);
-    const [accountCurrency, deals] = await Promise.all([
-      getAccount(credentials, signingKey, accessPoint),
-      fetchDeals(credentials, signingKey, accessPoint),
-    ]);
+    const accountInfo = await getAccount(credentials, signingKey, accessPoint);
+    const deals = await fetchDeals(
+      credentials,
+      signingKey,
+      accessPoint,
+      undefined,
+      accountInfo.createDate,
+    );
 
     const sourceChanged =
       account.source !== "exness-api" ||
@@ -658,7 +701,7 @@ export const connectExness = action({
         accountId: credentials.accountId,
         ...encrypted,
         accessPoint,
-        ...(accountCurrency ? { accountCurrency } : {}),
+        ...(accountInfo.currency ? { accountCurrency: accountInfo.currency } : {}),
         lastSynced,
       });
       const insertedTrades = await storeDeals(
@@ -671,12 +714,12 @@ export const connectExness = action({
         userId,
         brokerAccountId: account._id,
         lastSynced,
-        ...(accountCurrency ? { accountCurrency } : {}),
+        ...(accountInfo.currency ? { accountCurrency: accountInfo.currency } : {}),
       });
       return {
         success: true,
         accountId: credentials.accountId,
-        ...(accountCurrency ? { accountCurrency } : {}),
+        ...(accountInfo.currency ? { accountCurrency: accountInfo.currency } : {}),
         tradesCount: insertedTrades,
         lastSynced,
       };

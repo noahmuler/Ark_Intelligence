@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { useAuthActions } from "@convex-dev/auth/react";
+import Image from "next/image";
 import { api } from "../../../convex/_generated/api";
 import type { Doc, Id } from "../../../convex/_generated/dataModel";
 import { MainLayout } from "@/components/dashboard/MainLayout";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { canSyncExnessAccount } from "@/lib/brokerSync";
 import {
+  ArrowRight,
   AlertCircle,
   Bell,
   CheckCircle,
@@ -42,6 +44,8 @@ function maskAccount(value: string) {
   return value.length <= 4 ? "••••" : `••••${value.slice(-4)}`;
 }
 
+const EXNESS_GATEWAY_URL = "https://api.exness.com";
+
 export default function Settings() {
   const { signOut } = useAuthActions();
   const accounts = useQuery(api.brokerAccounts.list, {});
@@ -62,7 +66,6 @@ export default function Settings() {
   const [accountId, setAccountId] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [privateKey, setPrivateKey] = useState("");
-  const [gateway, setGateway] = useState("");
   const [serverName, setServerName] = useState("");
   const [accountLogin, setAccountLogin] = useState("");
   const [includeAllHistory, setIncludeAllHistory] = useState(true);
@@ -134,7 +137,6 @@ export default function Settings() {
     setAccountId("");
     setApiKey("");
     setPrivateKey("");
-    setGateway("");
     setServerName("");
     setAccountLogin("");
     setIncludeAllHistory(true);
@@ -171,7 +173,8 @@ export default function Settings() {
       if (selectedAccountId === "new") {
         brokerAccountId = await createAccount({
           source,
-          label: label.trim(),
+          label:
+            label.trim() || (source === "exness-api" ? "Exness account" : "MT5 account"),
           externalAccountId,
           ...(source === "mt5"
             ? {
@@ -195,7 +198,7 @@ export default function Settings() {
           apiKey,
           privateKey,
           accountId: accountId.trim(),
-          discoveryBaseUrl: gateway.trim(),
+          discoveryBaseUrl: EXNESS_GATEWAY_URL,
           confirmSourceReplacement: confirmReplacement,
         });
         setNotice("Exness connected. Available provider history is syncing automatically every five minutes.");
@@ -423,7 +426,7 @@ export default function Settings() {
                           <span className="rounded-full bg-purple-900 px-2.5 py-1 text-xs text-purple-200">
                             {sourceName(account.source)}
                           </span>
-                          <span className={`rounded-full px-2.5 py-1 text-xs ${account.status === "connected" && !stale ? "bg-emerald-950 text-emerald-300" : account.status === "error" || stale ? "bg-amber-950 text-amber-200" : "bg-slate-800 text-slate-300"}`}>
+                          <span className={`rounded-full px-2.5 py-1 text-xs ${account.status === "connected" && !stale ? "bg-emerald-950 text-emerald-300" : account.status === "error" || stale ? "bg-purple-900 text-purple-200" : "bg-slate-800 text-slate-300"}`}>
                             {account.status === "connected" && !stale ? "Connected" : stale ? "Stale" : account.status}
                           </span>
                         </div>
@@ -457,7 +460,7 @@ export default function Settings() {
                           </button>
                         )}
                         {account.source === "exness-api" && !canSyncExnessAccount(account) && (
-                          <span className="self-center text-xs text-amber-200">
+                          <span className="self-center text-xs text-purple-300">
                             Reconnect to enable syncing
                           </span>
                         )}
@@ -629,9 +632,9 @@ export default function Settings() {
               </label>
 
               <label className="block text-sm text-purple-200">
-                Account label
+                Account name <span className="text-purple-400">(optional)</span>
                 <input
-                  required
+                  required={source === "mt5"}
                   maxLength={80}
                   value={label}
                   onChange={(event) => setLabel(event.target.value)}
@@ -643,7 +646,7 @@ export default function Settings() {
               {source === "exness-api" ? (
                 <>
                   <label className="block text-sm text-purple-200">
-                    Exness Trading API key ID
+                    API key
                     <input
                       type="password"
                       autoComplete="off"
@@ -651,11 +654,12 @@ export default function Settings() {
                       maxLength={512}
                       value={apiKey}
                       onChange={(event) => setApiKey(event.target.value)}
-                      className="mt-1 w-full rounded-lg border border-purple-700 bg-slate-900 px-3 py-2.5 text-white"
+                      placeholder="exnsk-..."
+                      className="mt-1 w-full rounded-lg border border-purple-700 bg-slate-900 px-3 py-2.5 text-white placeholder-purple-500"
                     />
                   </label>
                   <label className="block text-sm text-purple-200">
-                    Ed25519 private signing key
+                    Secret / private key
                     <textarea
                       required
                       rows={3}
@@ -664,7 +668,8 @@ export default function Settings() {
                       spellCheck={false}
                       value={privateKey}
                       onChange={(event) => setPrivateKey(event.target.value)}
-                      className="mt-1 w-full rounded-lg border border-purple-700 bg-slate-900 px-3 py-2.5 font-mono text-xs text-white"
+                      placeholder="128-character hex seed or PKCS#8 PEM"
+                      className="mt-1 w-full rounded-lg border border-purple-700 bg-slate-900 px-3 py-2.5 font-mono text-xs text-white placeholder-purple-500"
                     />
                   </label>
                   <label className="block text-sm text-purple-200">
@@ -676,32 +681,43 @@ export default function Settings() {
                       maxLength={20}
                       value={accountId}
                       onChange={(event) => setAccountId(event.target.value)}
-                      className="mt-1 w-full rounded-lg border border-purple-700 bg-slate-900 px-3 py-2.5 text-white"
+                      placeholder="e.g. 123456789"
+                      className="mt-1 w-full rounded-lg border border-purple-700 bg-slate-900 px-3 py-2.5 text-white placeholder-purple-500"
                     />
                   </label>
-                  <label className="block text-sm text-purple-200">
-                    Trading API DNS gateway URL
-                    <input
-                      type="url"
-                      required
-                      value={gateway}
-                      onChange={(event) => setGateway(event.target.value)}
-                      placeholder="HTTPS gateway from Exness Key Management"
-                      className="mt-1 w-full rounded-lg border border-purple-700 bg-slate-900 px-3 py-2.5 text-white"
-                    />
-                  </label>
-                  <p className="text-xs text-purple-400">
-                    Read-only API credentials are encrypted before storage and are never shown again.
-                    {" "}
-                    <a
-                      href="https://www.exness.com/"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-emerald-300 underline"
-                    >
-                      Open Exness in a new tab <ExternalLink className="h-3 w-3" />
-                    </a>
-                  </p>
+                  <div className="space-y-2 rounded-lg border border-purple-800 bg-purple-900/30 p-3.5 text-xs text-purple-200">
+                    <p className="font-semibold text-white">How to get your Exness API key</p>
+                    <ol className="list-decimal space-y-1 pl-4 text-purple-300">
+                      <li>
+                        Open{" "}
+                        <a
+                          href="https://www.exness.com/"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-purple-300 underline"
+                        >
+                          Exness Personal Area <ExternalLink className="h-3 w-3" />
+                        </a>{" "}
+                        and go to <span className="font-medium text-white">API / Key Management</span>.
+                      </li>
+                      <li>
+                        Create a <span className="font-medium text-white">Trading API</span> key and select the exact Exness platform trading account you want to connect.
+                        This must be an Exness platform account—not an MT5-only account server or an MT5 investor login.
+                      </li>
+                      <li>
+                        Enable <span className="font-medium text-white">Trading: Read-only</span> access to account data and history. The Exness key can also show <span className="font-medium text-white">Partnership: Read-only</span>; do not use a Partnership-only or Transfers key.
+                      </li>
+                      <li>
+                        Copy the full key ID (<code className="text-purple-100">exnsk-...</code>) and Ed25519 private signing key above.
+                      </li>
+                    </ol>
+                    <p className="border-t border-purple-800/80 pt-2 text-purple-200">
+                      Do <span className="font-semibold">not</span> use a Partnership or Transfers API key — Exness rejects those with HTTP 403 (<code className="text-purple-100">code 1002</code>). If your account is MT5-only and does not appear in Trading API Key Management, switch to the <span className="font-semibold text-white">MT5 Investor</span> tab above.
+                    </p>
+                    <p className="text-purple-400">
+                      Credentials are encrypted before storage and are never shown again.
+                    </p>
+                  </div>
                 </>
               ) : (
                 <>
@@ -750,12 +766,12 @@ export default function Settings() {
               )}
 
               {sourceWillChange && (
-                <label className="flex items-start gap-3 rounded-lg border border-amber-700 bg-amber-950/30 p-3 text-sm text-amber-100">
+                <label className="flex items-start gap-3 rounded-lg border border-purple-700 bg-purple-900/30 p-3 text-sm text-purple-200">
                   <input
                     type="checkbox"
                     checked={confirmReplacement}
                     onChange={(event) => setConfirmReplacement(event.target.checked)}
-                    className="mt-1 accent-amber-500"
+                    className="mt-1 accent-purple-500"
                   />
                   <span>
                     Replace the current source for {selectedAccount?.label}. Existing imported broker records will be replaced; Journal Annotations will be preserved.
@@ -781,6 +797,45 @@ export default function Settings() {
                   {busy ? "Connecting…" : `Connect ${sourceName(source)}`}
                 </button>
               </div>
+              {source === "exness-api" && (
+                <>
+                  <div className="flex items-center gap-3 pt-3 text-xs font-semibold uppercase tracking-wider text-purple-500">
+                    <span className="h-px flex-1 bg-purple-800" />
+                    New to Exness?
+                    <span className="h-px flex-1 bg-purple-800" />
+                  </div>
+                  <section className="rounded-xl border border-purple-700/70 bg-slate-900 p-4">
+                    <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+                      <Image
+                        src="/exness-affiliate-qr.png"
+                        width={640}
+                        height={640}
+                        alt="Scan to create an Exness account with my referral link"
+                        className="h-28 w-28 self-center rounded-lg bg-white p-2 sm:self-auto"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <h3 className="font-semibold text-white">
+                          Don&apos;t have an Exness account?
+                        </h3>
+                        <p className="mt-1 text-sm text-purple-300">
+                          Create one for free, then come back to connect it here.
+                        </p>
+                        <a
+                          href="https://one.toexness.com/a/jlicw1wu2u"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-purple-600 px-4 py-2.5 font-semibold text-white hover:bg-purple-500"
+                        >
+                          Create Exness Account <ArrowRight className="h-4 w-4" />
+                        </a>
+                        <p className="mt-2 text-center text-xs text-purple-400">
+                          Opens Exness in a new tab. Return here when your account is ready.
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+                </>
+              )}
             </form>
           </section>
         </div>

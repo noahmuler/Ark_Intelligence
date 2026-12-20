@@ -24,3 +24,7 @@ work.
 
 <!-- To turn this off, run npx convex ai-files disable. -->
 <!-- END:convex-agent-rules -->
+
+## UI theme
+
+Use the app's purple theme palette for form and call-to-action accents; avoid introducing yellow or amber accents.

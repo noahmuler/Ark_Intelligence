@@ -21,6 +21,7 @@ import type * as exness from "../exness.js";
 import type * as exnessActions from "../exnessActions.js";
 import type * as exnessCrypto from "../exnessCrypto.js";
 import type * as lib_auth from "../lib/auth.js";
+import type * as lib_exnessProtocol from "../lib/exnessProtocol.js";
 import type * as marketData from "../marketData.js";
 import type * as marketDataQueries from "../marketDataQueries.js";
 import type * as migrations from "../migrations.js";
@@ -55,6 +56,7 @@ declare const fullApi: ApiFromModules<{
   exnessActions: typeof exnessActions;
   exnessCrypto: typeof exnessCrypto;
   "lib/auth": typeof lib_auth;
+  "lib/exnessProtocol": typeof lib_exnessProtocol;
   marketData: typeof marketData;
   marketDataQueries: typeof marketDataQueries;
   migrations: typeof migrations;

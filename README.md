@@ -153,7 +153,7 @@ Run `./scripts/github-publish-spec-wizard.sh` to authenticate GitHub CLI and pub
 
 The Journal supports up to 10 Exness Broker Accounts per user. Choose one connection method for each account:
 
-- **Exness Trading API** — read-only account/history access, synced automatically every five minutes. The API key ID, Ed25519 private key, account ID, and HTTPS DNS gateway URL are entered in Settings. Provider history limits apply; the app does not place or modify trades.
+- **Exness Trading API** — read-only account/history access, synced automatically every five minutes. The API key ID and Ed25519 private key are entered in Settings; Ark uses the standard Exness HTTPS DNS gateway. The Exness platform account ID is currently required because API requests are account-scoped. The account must be an Exness server account rather than an MT5-only investor account. Provider history limits apply; the app does not place or modify trades.
 - **MT5 Investor Access** — the investor password remains in the user's MT5 terminal and is never sent to Ark. A hosted Expert Advisor polls for manual update requests every 60 seconds and sends history using a revocable per-account token. The token is shown once and only its hash is stored.
 - **CSV Import** — remains a separate manual import source.
 
@@ -190,7 +190,7 @@ The EA must be compiled with MetaEditor on the user's MT5 installation; this pro
 
 #### Exness Trading API setup
 
-1. In Exness Key Management, create a read-only Trading API key for the intended account. Copy its API key ID, Ed25519 private key, account ID, and DNS gateway URL.
+1. In Exness Key Management, create a Trading API key for the intended Exness platform account. Use Trading: Read-only (Partnership: Read-only may also be present); do not use a Partnership-only or Transfers key. Copy the API key ID, Ed25519 private key, and account ID.
 2. Set `EXNESS_CREDENTIALS_ENCRYPTION_KEY` in the active Convex deployment.
 3. In Settings, choose **Exness Trading API**, enter those values, and connect. Successful background syncs run every five minutes; use **Sync now** for a manual refresh.
 
